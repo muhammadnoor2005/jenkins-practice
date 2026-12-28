@@ -31,4 +31,3 @@ Host DB port defaults to 5433 (`DB_HOST_PORT` to change).
   Keep schema changes backward compatible (expand → deploy → contract): the old slot is still serving.
 - On SIGTERM `/health` returns 503 for `DRAIN_DELAY_MS`, then in-flight requests finish before exit,
   so the load balancer drains the slot before it stops accepting connections.
-   
