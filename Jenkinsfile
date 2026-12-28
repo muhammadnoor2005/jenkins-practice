@@ -9,8 +9,7 @@ pipeline {
     }
 
     environment {
-        //PATH       = "/usr/bin:${env.PATH}"
-        'PATH+NODE' = '/usr/bin'
+        PATH       = "/usr/bin:${env.PATH}"
         REGISTRY   = 'ghcr.io'
         IMAGE_NAME = 'muhammadnoor2005/bluegreen-api'
         APP_HOST   = '192.168.122.147' // Server 2 IP
