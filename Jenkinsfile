@@ -85,11 +85,12 @@ pipeline {
 
         stage('Blue-Green Deploy & Verify') {
             steps {
-                sshagent(credentials: ['app-server-deploy-ssh']) {
-                    sh """
-                        ssh -o StrictHostKeyChecking=accept-new deploy@${APP_HOST} \
-                          "/opt/app/deploy-blue-green.sh ${env.IMAGE_REF}"
-                    """
+                // No SSH Agent plugin needed: the key is written to a temp file by the credentials plugin.
+                withCredentials([sshUserPrivateKey(credentialsId: 'app-server-deploy-ssh', keyFileVariable: 'SSH_KEY')]) {
+                    sh '''
+                        ssh -i "$SSH_KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
+                          deploy@"$APP_HOST" "/opt/app/deploy-blue-green.sh '$IMAGE_REF'"
+                    '''
                 }
             }
         }
