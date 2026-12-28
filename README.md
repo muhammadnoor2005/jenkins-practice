@@ -17,11 +17,11 @@ Small Express + PostgreSQL API, the deploy target for a blue/green Jenkins pipel
 ## Run locally (pinned images: node 26.15.1-alpine3.25, postgres 19.0-alpine3.25)
 ```sh
 export GIT_SHA=$(git rev-parse --short HEAD 2>/dev/null || echo dev)
-docker compose up -d --build        # db + blue(:8081) + green(:8082), shared Postgres
-curl localhost:8081/version         # blue
-curl localhost:8082/version         # green
-curl -XPOST localhost:8081/api/items -H 'content-type: application/json' -d '{"name":"x"}'
-curl localhost:8082/api/items       # written via blue, read via green
+docker compose up -d --build        # db + blue(:3001) + green(:3002), shared Postgres
+curl localhost:3001/version         # blue
+curl localhost:3002/version         # green
+curl -XPOST localhost:3001/api/items -H 'content-type: application/json' -d '{"name":"x"}'
+curl localhost:3002/api/items       # written via blue, read via green
 npm test                            # unit tests, no DB needed
 ```
 Host DB port defaults to 5433 (`DB_HOST_PORT` to change).

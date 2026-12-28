@@ -1,8 +1,8 @@
 # Local stand-in for the blue/green topology: one shared PostgreSQL and the
 # SAME image running as two slots. Image tags are pinned (no :latest).
 #   docker compose up -d --build
-#   curl localhost:8081/version   # blue
-#   curl localhost:8082/version   # green
+#   curl localhost:3001/version   # blue
+#   curl localhost:3002/version   # green
 x-app: &app
   image: bluegreen-items-api:${GIT_SHA:-dev}
   pull_policy: never   # built locally by app-blue; green reuses the exact same image
@@ -44,7 +44,7 @@ services:
       <<: *app-env
       SLOT_COLOR: blue
     ports:
-      - "127.0.0.1:8081:3000"
+      - "127.0.0.1:3001:3000"
 
   app-green:
     <<: *app
@@ -57,7 +57,7 @@ services:
       <<: *app-env
       SLOT_COLOR: green
     ports:
-      - "127.0.0.1:8082:3000"
+      - "127.0.0.1:3002:3000"
 
 volumes:
   pgdata:
