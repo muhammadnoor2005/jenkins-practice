@@ -41,7 +41,7 @@ pipeline {
         stage('Build OCI Image (Buildah)') {
             steps {
                 sh "buildah bud --format oci -t ${env.IMAGE_REF} ."
-                sh "buildah push ${env.IMAGE_REF} oci-archive:${WORKSPACE}/image.tar"
+                sh "buildah push ${env.IMAGE_REF} docker-archive:${WORKSPACE}/image.tar:${env.IMAGE_REF}"
             }
         }
 
