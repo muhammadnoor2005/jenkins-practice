@@ -14,7 +14,7 @@ Small Express + PostgreSQL API, the deploy target for a blue/green Jenkins pipel
 `DATABASE_URL` (required), `SLOT_COLOR` = `blue`|`green` (required, set at runtime so one image serves both slots),
 `GIT_SHA` (baked in via `--build-arg`), `PORT` (3000), `DRAIN_DELAY_MS` (5000).
 
-## Run locally (pinned images: node 26.15.1-alpine3.25, postgres 19.0-alpine3.25)
+## Run locally (pinned images: node 22.24.0-alpine3.25, postgres 19.0-alpine3.25)
 ```sh
 export GIT_SHA=$(git rev-parse --short HEAD 2>/dev/null || echo dev)
 docker compose up -d --build        # db + blue(:3001) + green(:3002), shared Postgres
