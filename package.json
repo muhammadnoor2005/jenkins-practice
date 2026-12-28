@@ -1,0 +1,19 @@
+{
+  "name": "bluegreen-items-api",
+  "version": "1.0.0",
+  "description": "Small Express + PostgreSQL API used as the target for a blue/green Jenkins pipeline",
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "pg": "^8.13.1",
+    "prom-client": "^15.1.3"
+  }
+}

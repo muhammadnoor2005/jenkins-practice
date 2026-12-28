@@ -1,0 +1,63 @@
+# Local stand-in for the blue/green topology: one shared PostgreSQL and the
+# SAME image running as two slots. Image tags are pinned (no :latest).
+#   docker compose up -d --build
+#   curl localhost:8081/version   # blue
+#   curl localhost:8082/version   # green
+x-app: &app
+  image: bluegreen-items-api:${GIT_SHA:-dev}
+  pull_policy: never   # built locally by app-blue; green reuses the exact same image
+  restart: unless-stopped
+  depends_on:
+    db:
+      condition: service_healthy
+  environment: &app-env
+    DATABASE_URL: postgres://${POSTGRES_USER:-app}:${POSTGRES_PASSWORD:-app_dev_password}@db:5432/${POSTGRES_DB:-app}
+    PORT: "3000"
+    DRAIN_DELAY_MS: "2000"
+  stop_grace_period: 20s
+
+services:
+  db:
+    image: postgres:19.0-alpine3.25
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-app_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-app}
+    ports:
+      - "127.0.0.1:${DB_HOST_PORT:-5433}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  app-blue:
+    <<: *app
+    build:             # only blue builds, so the two slots can't race on the same tag
+      context: .
+      args:
+        GIT_SHA: ${GIT_SHA:-dev}
+    environment:
+      <<: *app-env
+      SLOT_COLOR: blue
+    ports:
+      - "127.0.0.1:8081:3000"
+
+  app-green:
+    <<: *app
+    depends_on:
+      db:
+        condition: service_healthy
+      app-blue:
+        condition: service_started
+    environment:
+      <<: *app-env
+      SLOT_COLOR: green
+    ports:
+      - "127.0.0.1:8082:3000"
+
+volumes:
+  pgdata:
