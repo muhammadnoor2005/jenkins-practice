@@ -40,7 +40,7 @@ pipeline {
 
         stage('Build OCI Image (Buildah)') {
             steps {
-                sh "buildah bud --format oci -t ${env.IMAGE_REF} ."
+                sh "buildah bud --format oci --build-arg GIT_SHA=${env.GIT_SHA} -t ${env.IMAGE_REF} ."
                 sh "buildah push ${env.IMAGE_REF} docker-archive:${WORKSPACE}/image.tar:${env.IMAGE_REF}"
             }
         }
