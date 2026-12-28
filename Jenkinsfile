@@ -48,11 +48,21 @@ pipeline {
         stage('Vulnerability Gate (Trivy)') {
             steps {
                 sh """
+                    # 1) JSON report for the archive (never fails the build)
                     trivy image --input ${WORKSPACE}/image.tar \
+                      --scanners vuln \
+                      --severity HIGH,CRITICAL \
+                      --ignore-unfixed \
+                      --exit-code 0 \
+                      --format json -o trivy-report.json
+
+                    # 2) Same scan as a table in the console; this is the gate
+                    trivy image --input ${WORKSPACE}/image.tar \
+                      --scanners vuln \
                       --severity HIGH,CRITICAL \
                       --ignore-unfixed \
                       --exit-code 1 \
-                      --format json -o trivy-report.json
+                      --format table
                 """
             }
             post {
