@@ -125,7 +125,7 @@ flowchart TD
 | Image build | Buildah | Builds images without a daemon or root |
 | Vulnerability scanning | Trivy | Scans the finished image |
 | Registry | GitHub Container Registry (GHCR) | Stores one image per commit |
-| Runtime | Docker Engine | Runs the app and database on the app server |
+| Runtime | Docker Engine with Compose | Runs the app and database on the app server |
 | Reverse proxy | Nginx | Sends traffic to the live slot |
 | Application | Node.js 22, Express | The API |
 | Database | PostgreSQL 19 | Stores the items |
@@ -241,7 +241,7 @@ If any stage fails, the later stages are skipped. Nothing reaches the app server
 
 **Notifications are not set up yet.** A failed build shows only in Jenkins.
 
-The deploy and switch scripts are listed in the [setup guide](docs/SETUP_GUIDE.md#75-install-the-two-scripts).
+The server's Compose file and both scripts are in [`deploy/`](deploy/). The [setup guide](docs/SETUP_GUIDE.md#75-install-the-two-scripts) explains how to install them.
 
 ---
 
@@ -261,7 +261,7 @@ The deploy and switch scripts are listed in the [setup guide](docs/SETUP_GUIDE.m
 | Check | Requests | Failed |
 |---|---|---|
 | 14 switches between blue and green | 85,435 | 0 |
-| Deploying a release that cannot start | 273,374 | 0 (the old version stayed live) |
+| Deploying a release that cannot start | 280,959 | 0 (the old version stayed live) |
 
 The first result needs the Nginx setting `keepalive_min_timeout`. Without it, 18 requests failed over 14 switches.
 

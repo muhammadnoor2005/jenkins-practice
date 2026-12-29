@@ -1,0 +1,49 @@
+# App server stack. Install as /opt/app/compose.yml
+# The deploy script sets IMAGE_REF and recreates only the idle slot.
+name: app
+
+x-slot: &slot
+  image: ${IMAGE_REF:-not-set}
+  env_file: /opt/app/.env
+  restart: unless-stopped
+  stop_grace_period: 20s
+  networks: [app-internal]
+
+services:
+  db:
+    image: postgres:19.0-alpine3.25
+    container_name: db
+    restart: unless-stopped
+    env_file: /opt/app/db.env
+    volumes:
+      - pgdata:/var/lib/postgresql
+    networks: [app-internal]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d app"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  app-blue:
+    <<: *slot
+    container_name: app-blue
+    environment:
+      SLOT_COLOR: blue
+    ports:
+      - "127.0.0.1:3001:3000"
+
+  app-green:
+    <<: *slot
+    container_name: app-green
+    environment:
+      SLOT_COLOR: green
+    ports:
+      - "127.0.0.1:3002:3000"
+
+volumes:
+  pgdata:
+    name: ${PGDATA_VOLUME:-pgdata}
+
+networks:
+  app-internal:
+    name: app-internal

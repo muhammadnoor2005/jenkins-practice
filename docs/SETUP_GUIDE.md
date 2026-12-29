@@ -44,7 +44,7 @@ This guide builds the whole platform from two empty Ubuntu servers. Each step sa
 | Letting Server 2 pull from GHCR | `docker pull` is denied, because new packages are private | [6.3](#63-let-server-2-pull-the-image) |
 | Creating the **deploy** SSH key | The deploy stage cannot log in to Server 2 | [7.2](#72-create-the-deploy-user-and-its-ssh-key) |
 | Installing Docker and Nginx on Server 2 | Nothing to deploy to | [7.1](#71-install-docker-and-nginx) |
-| Creating the network, database and `/opt/app/.env` | `docker run` fails, or the app never becomes healthy | [7.3](#73-create-the-network-database-and-env-file) |
+| Creating the Compose file, database and `/opt/app/.env` | Nothing to run, or the app never becomes healthy | [7.3](#73-create-the-compose-file-settings-and-database) |
 | Creating the first `active-upstream.conf` link | `nginx -t` fails because the included file does not exist | [7.4](#74-configure-nginx) |
 | Making the deploy script executable | `Permission denied` | [7.5](#75-install-the-two-scripts) |
 | The webhook, and how GitHub reaches a private IP | Pushes do not start builds | [8.2](#82-add-the-webhook) |
@@ -394,7 +394,8 @@ Architectures: $(dpkg --print-architecture)
 Signed-By: /etc/apt/keyrings/docker.asc
 EOF
 sudo apt update
-sudo apt install -y docker-ce docker-ce-cli containerd.io
+sudo apt install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+docker compose version
 ```
 
 ### 7.2 Create the deploy user and its SSH key
@@ -447,19 +448,79 @@ You do not copy this key into `jenkins-agent`'s home folder. During the deploy s
 
 > **Security note.** Membership in the `docker` group is equal to root, because `deploy` could start a container that mounts the whole disk. The `sudo` rule in 7.5 is narrow, but it does not change this. Rootless Podman would remove the problem. See [section 12](#12-what-you-can-honestly-claim-on-a-cv).
 
-### 7.3 Create the network, database and env file
+### 7.3 Create the Compose file, settings and database
+
+On the app server, **Docker Compose** describes the three containers: `db`, `app-blue` and `app-green`. It also creates the `app-internal` network and the database volume, so you do not create them by hand.
+
+This repo has two Compose files. Do not mix them up:
+
+| File | Used on | What it does |
+|---|---|---|
+| `docker-compose.yml` | Your own computer | Builds the image and runs both slots at once |
+| `deploy/compose.prod.yml` | The app server | Pulls the image from GHCR. The deploy script updates one slot at a time |
+
+Copy `deploy/compose.prod.yml` to the app server and save it as `/opt/app/compose.yml`:
+
+```yaml
+# App server stack. Install as /opt/app/compose.yml
+# The deploy script sets IMAGE_REF and recreates only the idle slot.
+name: app
+
+x-slot: &slot
+  image: ${IMAGE_REF:-not-set}
+  env_file: /opt/app/.env
+  restart: unless-stopped
+  stop_grace_period: 20s
+  networks: [app-internal]
+
+services:
+  db:
+    image: postgres:19.0-alpine3.25
+    container_name: db
+    restart: unless-stopped
+    env_file: /opt/app/db.env
+    volumes:
+      - pgdata:/var/lib/postgresql
+    networks: [app-internal]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d app"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  app-blue:
+    <<: *slot
+    container_name: app-blue
+    environment:
+      SLOT_COLOR: blue
+    ports:
+      - "127.0.0.1:3001:3000"
+
+  app-green:
+    <<: *slot
+    container_name: app-green
+    environment:
+      SLOT_COLOR: green
+    ports:
+      - "127.0.0.1:3002:3000"
+
+volumes:
+  pgdata:
+    name: ${PGDATA_VOLUME:-pgdata}
+
+networks:
+  app-internal:
+    name: app-internal
+```
+
+Then create the two settings files and start the database:
 
 ```bash
-sudo docker network create app-internal
 sudo install -d -m 755 /opt/app
+sudo chown root:root /opt/app/compose.yml
+sudo chmod 644 /opt/app/compose.yml
 
 PGPASS="$(openssl rand -hex 24)"
-
-sudo docker run -d --name db --restart unless-stopped \
-  --network app-internal \
-  -e POSTGRES_USER=app -e POSTGRES_PASSWORD="$PGPASS" -e POSTGRES_DB=app \
-  -v pgdata:/var/lib/postgresql \
-  postgres:19.0-alpine3.25
 
 sudo install -m 640 -o root -g deploy /dev/null /opt/app/.env
 sudo tee /opt/app/.env > /dev/null <<EOF
@@ -467,18 +528,26 @@ DATABASE_URL=postgres://app:${PGPASS}@db:5432/app
 PORT=3000
 DRAIN_DELAY_MS=5000
 EOF
+
+sudo install -m 640 -o root -g deploy /dev/null /opt/app/db.env
+sudo tee /opt/app/db.env > /dev/null <<EOF
+POSTGRES_USER=app
+POSTGRES_PASSWORD=${PGPASS}
+POSTGRES_DB=app
+EOF
+
 unset PGPASS
+sudo -u deploy docker compose -f /opt/app/compose.yml up -d --wait db
 ```
 
 **Why:**
-- **One database for both slots.** Blue and green share it, so data survives a switch.
-- **No `-p` option on the database.** Only containers on `app-internal` can reach it.
-- **The host in `DATABASE_URL` must equal the database container's name**, here `db`. If they differ, the app waits for the database, never opens its port, and `/health` gives `Connection reset by peer`.
-- **PostgreSQL keeps its first password.** It is saved in the `pgdata` volume, so editing `.env` later does not change it.
+- **One database for both slots,** so data survives a switch.
+- **The database has no `ports:` entry.** Only containers on `app-internal` can reach it.
+- **The host in `DATABASE_URL` is `db`,** the name of the database service. If they differ, the app never opens its port.
+- **PostgreSQL keeps its first password.** It is saved in the volume, so editing the files later does not change it.
+- **`IMAGE_REF`** is set by the deploy script, so the Compose file never needs editing.
 
 **Check:** `sudo docker exec db pg_isready -U app` prints `accepting connections`.
-
-Do not also run this repo's `docker-compose.yml` on Server 2. It uses the same ports, 3001 and 3002, and is meant for your own computer.
 
 ### 7.4 Configure Nginx
 
@@ -528,113 +597,141 @@ Until the first deploy, `curl http://localhost/` returns `502`. That is expected
 
 ### 7.5 Install the two scripts
 
-**Script 1.** Save as `/usr/local/sbin/switch-upstream.sh`. It changes which slot Nginx uses:
+Both are in the repo's `deploy/` folder.
+
+**Script 1: `switch-upstream.sh`.** Save as `/usr/local/sbin/switch-upstream.sh`. It only changes which slot Nginx uses:
 
 ```bash
 #!/usr/bin/env bash
-# Usage: switch-upstream.sh blue|green   (run as root, through sudo)
+# Points Nginx at one slot.
+# Usage: switch-upstream.sh blue|green   (runs as root, through sudo)
 set -euo pipefail
 
 COLOR="${1:-}"
-case "$COLOR" in
-  blue|green) ;;
-  *) echo "Usage: $0 blue|green" >&2; exit 2 ;;
-esac
-
 DIR=/etc/nginx/snippets
 LINK="$DIR/active-upstream.conf"
+
+# Accept only the two colours.
+if [[ "$COLOR" != "blue" && "$COLOR" != "green" ]]; then
+  echo "Usage: $0 blue|green" >&2
+  exit 2
+fi
+
+# Replace the link in one step, so it never points to nothing.
+point_link_to() {
+  ln -sfn "$1" "$LINK.tmp"
+  mv -Tf "$LINK.tmp" "$LINK"
+}
+
+# Remember where the link points now, in case we have to go back.
 PREVIOUS="$(readlink "$LINK" || true)"
 
-# Build the new link next to the old one, then rename over it.
-# rename() is atomic, so the link never points nowhere.
-point_to() { ln -sfn "$1" "$LINK.tmp"; mv -Tf "$LINK.tmp" "$LINK"; }
+point_link_to "$DIR/upstream-$COLOR.conf"
 
-point_to "$DIR/upstream-$COLOR.conf"
-
+# Test the config, then reload. If either fails, undo the change.
 if ! nginx -t || ! nginx -s reload; then
   echo "ERROR: nginx rejected the change, restoring the previous link" >&2
-  if [[ -n "$PREVIOUS" ]]; then point_to "$PREVIOUS"; fi
+  if [[ -n "$PREVIOUS" ]]; then
+    point_link_to "$PREVIOUS"
+  fi
   exit 1
 fi
+
 echo "nginx now routes to $COLOR"
 ```
 
-**Script 2.** Save as `/opt/app/deploy-blue-green.sh`. Jenkins runs this one:
+**Script 2: `deploy-blue-green.sh`.** Save as `/opt/app/deploy-blue-green.sh`. Jenkins runs this one:
 
 ```bash
 #!/usr/bin/env bash
+# Deploys one image with no downtime.
 # Usage: deploy-blue-green.sh ghcr.io/<user>/bluegreen-api:<git-sha>
 set -euo pipefail
 
 IMAGE_REF="${1:-}"
 ALLOWED='^ghcr\.io/muhammadnoor2005/bluegreen-api:[0-9a-f]{7,40}$'
+LINK=/etc/nginx/snippets/active-upstream.conf
+
+compose() {
+  IMAGE_REF="$IMAGE_REF" docker compose -f /opt/app/compose.yml "$@"
+}
+
+switch_to() {
+  sudo /usr/local/sbin/switch-upstream.sh "$1"
+}
+
+# Show why the new slot failed, then remove it.
+discard_new() {
+  compose logs --tail 50 "app-$NEW" || true
+  compose rm -sf "app-$NEW" || true
+}
+
+# Only our own images may be deployed.
 if [[ ! "$IMAGE_REF" =~ $ALLOWED ]]; then
   echo "ERROR: refusing to deploy '$IMAGE_REF'" >&2
   exit 2
 fi
 
-SWITCH="sudo /usr/local/sbin/switch-upstream.sh"
-
-# The symlink is the single source of truth for which colour is live.
-case "$(readlink /etc/nginx/snippets/active-upstream.conf || true)" in
-  *upstream-blue.conf) OLD=blue;  NEW=green; PORT=3002 ;;
-  *)                   OLD=green; NEW=blue;  PORT=3001 ;;
-esac
-
-discard_new() {
-  docker logs --tail 50 "app-$NEW" || true
-  docker rm -f "app-$NEW" >/dev/null || true
-}
-
+# ---- Step 1: which colour is live? ----
+if [[ "$(readlink "$LINK" || true)" == *upstream-blue.conf ]]; then
+  OLD=blue
+  NEW=green
+  PORT=3002
+else
+  OLD=green
+  NEW=blue
+  PORT=3001
+fi
 echo "Live: $OLD. Deploying $IMAGE_REF to $NEW (port $PORT)"
-docker pull "$IMAGE_REF"
-docker rm -f "app-$NEW" >/dev/null 2>&1 || true
-docker run -d --name "app-$NEW" \
-  --restart unless-stopped \
-  --network app-internal \
-  -p "127.0.0.1:$PORT:3000" \
-  -e "SLOT_COLOR=$NEW" \
-  --env-file /opt/app/.env \
-  "$IMAGE_REF"
 
-# Gate 1: the new slot must be healthy before it gets any traffic.
+# ---- Step 2: start the new version in the idle slot ----
+compose up -d --no-recreate --wait db
+compose pull "app-$NEW"
+compose up -d --no-deps --force-recreate "app-$NEW"
+
+# ---- Step 3: wait until it is healthy (30 tries) ----
 healthy=no
-for _ in $(seq 1 30); do
+for attempt in $(seq 1 30); do
   if curl -fsS --max-time 3 "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; then
-    healthy=yes; break
+    healthy=yes
+    break
   fi
   sleep 2
 done
+
 if [[ "$healthy" != yes ]]; then
   echo "ERROR: $NEW never became healthy. $OLD was not touched." >&2
   discard_new
   exit 1
 fi
 
-# Switch traffic. If nginx refuses, the switch script restores the old link.
-if ! $SWITCH "$NEW"; then
+# ---- Step 4: send users to the new slot ----
+if ! switch_to "$NEW"; then
   echo "ERROR: could not switch nginx. $OLD is still live." >&2
   discard_new
   exit 1
 fi
 
-# Gate 2: ask nginx itself which slot it serves now. If it is wrong, go back.
+# ---- Step 5: ask nginx which slot it really serves ----
 live=no
-for _ in $(seq 1 5); do
+for attempt in $(seq 1 5); do
   if curl -fsS --max-time 3 http://127.0.0.1/version | grep -q "\"slot\":\"$NEW\""; then
-    live=yes; break
+    live=yes
+    break
   fi
   sleep 1
 done
+
 if [[ "$live" != yes ]]; then
   echo "ERROR: nginx does not serve $NEW. Rolling back to $OLD." >&2
-  $SWITCH "$OLD" || true
+  switch_to "$OLD" || true
   discard_new
   exit 1
 fi
 
-# SIGTERM lets the app drain. The stopped container is kept for a fast rollback.
-docker stop -t 20 "app-$OLD" >/dev/null 2>&1 || true
+# ---- Step 6: stop the old slot ----
+# "stop" lets the app finish its requests. The container is kept for rollback.
+compose stop "app-$OLD" || true
 echo "Done: $NEW is live. $OLD is stopped and kept for rollback."
 ```
 
@@ -784,7 +881,7 @@ const pool = createPool(config.databaseUrl + '_missing');
 
 Push it. The tests still pass, the image is built and scanned, and then the deploy fails because the app cannot find its database.
 
-**Expected:** the deploy stage fails after about 60 seconds, and `curl http://APP_IP/version` shows the **old** commit the whole time. I ran this break locally under load: 273,374 requests, 0 failures. Afterwards, `git revert` the commit and push.
+**Expected:** the deploy stage fails after about 60 seconds, and `curl http://APP_IP/version` shows the **old** commit the whole time. I ran this break locally under load: 280,959 requests, 0 failures. Afterwards, `git revert` the commit and push.
 
 **Manual rollback.** The previous container is kept, so you can return to it without a build:
 
@@ -792,6 +889,8 @@ Push it. The tests still pass, the image is built and scanned, and then the depl
 sudo docker start app-blue                                    # the colour you want back
 curl -fsS http://127.0.0.1:3001/health                        # wait until this works. Green is 3002
 sudo /usr/local/sbin/switch-upstream.sh blue
+sleep 2                                                       # the reload takes a moment
+curl -s http://localhost/version
 ```
 
 ### 10.3 Security gates
@@ -836,13 +935,37 @@ If your platform already works with the plan's scripts, these are the changes th
    ```
 
    Both must name the same colour. If they do not, fix that first by running `switch-upstream.sh` with the colour that `curl` shows.
-2. Replace both scripts with the versions in [7.5](#75-install-the-two-scripts).
+2. Move to Compose. **This causes about a minute of downtime,** so choose a quiet moment.
+
+   First find the volume that holds your data. Use your database container's name if it is not `db`:
+
+   ```bash
+   sudo docker ps -a
+   sudo docker inspect db --format '{{range .Mounts}}{{.Name}}{{end}}'
+   ```
+
+   Then install `compose.yml` and `db.env` as in [7.3](#73-create-the-compose-file-settings-and-database), using your **current** database password, and keep your current `.env`. Do not run the `up` command yet. If the volume name is not `pgdata`, add this line to `/opt/app/.env`:
+
+   ```text
+   PGDATA_VOLUME=your-volume-name
+   ```
+
+   Replace both scripts with the versions in [7.5](#75-install-the-two-scripts). Then remove the old containers and network. Removing a container does not delete its volume:
+
+   ```bash
+   sudo docker rm -f app-blue app-green db
+   sudo docker network rm app-internal
+   sudo -u deploy docker compose -f /opt/app/compose.yml up -d --wait db
+   ```
+
+   Run the pipeline to start the app again.
 3. If `nginx -v` is 1.27.4 or newer, add `keepalive_min_timeout 10s;` to the `server` block, then run `sudo nginx -t && sudo systemctl reload nginx`.
-4. If `/opt/app/.env` still uses `app_dev_password`, change it. That password is public in this repo. Replace `NEW_PASSWORD` with the output of `openssl rand -hex 24`, and use your database container's name if it is not `db`:
+4. If `/opt/app/.env` still uses `app_dev_password`, change it. That password is public in this repo. Replace `NEW_PASSWORD` with the output of `openssl rand -hex 24`, then put it in both `.env` and `db.env`:
 
    ```bash
    sudo docker exec db psql -U app -d app -c "ALTER USER app PASSWORD 'NEW_PASSWORD'"
    sudoedit /opt/app/.env          # put the same password in DATABASE_URL
+   sudoedit /opt/app/db.env        # and in POSTGRES_PASSWORD
    ```
 
    Deploy again straight away. The running app keeps its open connections, but it cannot open new ones with the old password.
